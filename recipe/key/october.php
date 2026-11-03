@@ -22,6 +22,18 @@ task('october:migrate', function () {
     info(run('cd {{release_or_current_path}} && {{bin/php}} artisan october:migrate'));
 });
 
+/**
+ * october:migrate does not touch the Tailor tables. When a blueprint gains a
+ * field (from the theme or from a plugin), its column is only created by
+ * tailor:migrate; without it, saving such an entry fails with "Unknown column".
+ * tailor:migrate only adds; dropping columns is left to tailor:prune.
+ */
+desc(key_label('Run October CMS Tailor migrations'));
+task('tailor:migrate', function () {
+    info(key_label('Running Tailor migrations...'));
+    info(run('cd {{release_or_current_path}} && {{bin/php}} artisan tailor:migrate'));
+});
+
 desc(key_label('Mirror October CMS plugin and module assets into public/'));
 task('october:mirror', function () {
     info(key_label('Mirroring plugin and module assets to public/...'));
@@ -55,6 +67,7 @@ task('deploy', [
     'system:update',
     'deploy:vendors',
     'october:migrate',
+    'tailor:migrate',
     'october:mirror',
     'key:asset:version',
     'artisan:cache:clear',

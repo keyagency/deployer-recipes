@@ -3,6 +3,18 @@
 All notable changes to this package are documented here. This project follows
 [Semantic Versioning](https://semver.org/).
 
+## [1.2.1] - 2026-11-03
+
+### Fixed
+
+- The October CMS `deploy` task runs `tailor:migrate` right after
+  `october:migrate` (`recipe/key/october.php`). `october:migrate` does not
+  touch the Tailor tables, so a field added to a blueprint (by the theme or a
+  plugin) got no column, and saving such an entry in the backend failed with
+  "Unknown column". The task only adds columns; `tailor:prune` is not run.
+  Projects that hooked their own `tailor:migrate` after `october:migrate` can
+  remove it from their `deploy.php`.
+
 ## [1.2.0] - 2026-09-21
 
 ### Added

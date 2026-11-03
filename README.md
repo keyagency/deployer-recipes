@@ -182,7 +182,7 @@ require 'vendor/keyagency/deployer-recipes/recipe/key/october.php';
 
 Loads Deployer's `laravel` recipe (October CMS is built on Laravel) plus the
 shared `key` recipe. The `deploy` task is overridden to run the October CMS
-migrations (`october:migrate`) and mirror plugin and module assets into
+migrations (`october:migrate` and `tailor:migrate`) and mirror plugin and module assets into
 `public/` (`october:mirror`) before publishing, and to write the deployed git
 revision to `.version` (`system:update`).
 
@@ -190,6 +190,11 @@ revision to `.version` (`system:update`).
 
 - `october:migrate` / `october:mirror` — run `artisan october:migrate` and
   `artisan october:mirror` in the release. Part of the overridden `deploy` task.
+- `tailor:migrate` — runs `artisan tailor:migrate` in the release, right after
+  `october:migrate`. `october:migrate` does not touch the Tailor tables, so
+  without it a new blueprint field has no column and saving the entry fails
+  with "Unknown column". Only adds columns; `tailor:prune` is not run. Part of
+  the `deploy` task.
 - `system:update` — writes `VERSION=<revision>` to `.version` in the release,
   read from Deployer's `REVISION` file. Part of the `deploy` task.
 - `key:asset:version` — writes the first 8 characters of the deployed commit

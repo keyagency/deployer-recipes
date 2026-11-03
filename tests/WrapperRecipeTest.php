@@ -33,6 +33,17 @@ final class WrapperRecipeTest extends TestCase
         $this->assertContains('key:healthcheck', $deployer->tasks->get('deploy:success')->getAfter(), "healthcheck hook missing in $file");
     }
 
+    public function testOctoberDeployRunsTailorMigrateAfterOctoberMigrate(): void
+    {
+        $deployer = new Deployer(new Application());
+        require __DIR__ . '/../recipe/key/october.php';
+
+        $group = $deployer->tasks->get('deploy')->getGroup();
+        $index = array_search('october:migrate', $group, true);
+        $this->assertNotFalse($index, 'october:migrate missing from deploy');
+        $this->assertSame('tailor:migrate', $group[$index + 1] ?? null, 'tailor:migrate must follow october:migrate');
+    }
+
     public static function wrappers(): array
     {
         return [
@@ -45,6 +56,7 @@ final class WrapperRecipeTest extends TestCase
                 'key:sync:addons',
             ]],
             'october' => ['october.php', [
+                'tailor:migrate',
                 'key:sync:theme',
                 'key:sync:storage',
                 'key:asset:version',
