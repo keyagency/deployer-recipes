@@ -59,7 +59,9 @@ final class KeyRecipeTest extends TestCase
         // The webhook default is a lazy closure; without env or .env it resolves to ''.
         $this->assertInstanceOf(\Closure::class, $this->getRawConfig('key_slack_webhook'));
         $this->assertSame('', \Deployer\get('key_slack_webhook'));
-        $this->assertSame('{{application}}', $this->getRawConfig('key_slack_title'));
+        $this->assertSame('Project', \Deployer\get('key_slack_title'));
+        $this->assertSame(30, $this->getRawConfig('key_healthcheck_timeout'));
+        $this->assertTrue($this->getRawConfig('key_healthcheck_rollback'));
         $this->assertSame('Deploy of `{{target}}` to *{{alias}}* on `{{hostname}}`', $this->getRawConfig('key_slack_text'));
         $this->assertSame('', $this->getRawConfig('key_healthcheck_url'));
         $this->assertSame(200, $this->getRawConfig('key_healthcheck_expected_status'));
@@ -129,24 +131,45 @@ final class KeyRecipeTest extends TestCase
     }
 
     /**
-     * A connection-refused transport error must not escape key_slack_notify()
-     * and abort the deploy (fire-and-forget behaviour).
+     * Neither a transport error, a rejected webhook nor an unknown placeholder
+     * may abort the deploy, but each must be visible in the output.
      */
-    public function testSlackNotifyDoesNotThrowWhenWebhookUnreachable(): void
+    public function testSlackProblemsWarnWithoutThrowing(): void
     {
-        /**
-         * Set required placeholders so payload building does not throw before
-         * the HTTP request is even attempted.
-         */
-        \Deployer\set('application', 'test-app');
+        $output = $this->pushHost();
         \Deployer\set('target', 'production');
-        \Deployer\set('alias', 'production');
-        \Deployer\set('hostname', 'localhost');
+        \Deployer\set('key_slack_webhook', 'http://127.0.0.1:9/hook-secret');
 
-        // Connection refused must not abort a deploy (fire-and-forget).
-        \Deployer\set('key_slack_webhook', 'http://127.0.0.1:9/');
-        $this->expectNotToPerformAssertions();
         \Deployer\key_slack_notify('#cccccc', 'started');
+        \Deployer\set('key_slack_text', '{{does_not_exist}}');
+        \Deployer\key_slack_notify('#cccccc', 'started');
+
+        $log = $output->fetch();
+        $this->assertSame(2, substr_count($log, 'Slack notification not sent'));
+        $this->assertStringNotContainsString('hook-secret', $log);
+    }
+
+    public function testRejectedSlackWebhookWarns(): void
+    {
+        $output = $this->pushHost();
+        [$process, $port] = $this->startWebServer(404);
+
+        try {
+            \Deployer\set('target', 'production');
+            \Deployer\set('key_slack_webhook', "http://127.0.0.1:$port/");
+            \Deployer\key_slack_notify('#cccccc', 'started');
+            $this->assertStringContainsString('HTTP 404', $output->fetch());
+        } finally {
+            $this->stopWebServer($process);
+        }
+    }
+
+    private function pushHost(): \Symfony\Component\Console\Output\BufferedOutput
+    {
+        $output = new \Symfony\Component\Console\Output\BufferedOutput();
+        $this->deployer['output'] = $output;
+        \Deployer\Task\Context::push(new \Deployer\Task\Context(new \Deployer\Host\Localhost('test')));
+        return $output;
     }
 
     public function testHealthcheckTaskRegistered(): void
@@ -216,8 +239,7 @@ final class KeyRecipeTest extends TestCase
     // A staging site answering 503 in maintenance mode must not fail the deploy.
     public function testHealthcheckAcceptsAnyExpectedStatus(): void
     {
-        $this->deployer['output'] = new \Symfony\Component\Console\Output\NullOutput();
-        \Deployer\Task\Context::push(new \Deployer\Task\Context(new \Deployer\Host\Host('test')));
+        $output = $this->pushHost();
 
         [$process, $port] = $this->startWebServer(503);
 
@@ -232,7 +254,7 @@ final class KeyRecipeTest extends TestCase
             $callback = $ref->getValue($task);
 
             $callback();
-            $this->assertTrue(true, 'Healthcheck must not throw for a status listed in key_healthcheck_expected_status');
+            $this->assertStringContainsString('got 503', $output->fetch());
         } finally {
             $this->stopWebServer($process);
         }
@@ -311,11 +333,11 @@ final class KeyRecipeTest extends TestCase
      */
     public function testDeployHooksWired(): void
     {
-        $deployTask = $this->deployer->tasks->get('deploy');
+        $lockTask = $this->deployer->tasks->get('deploy:lock');
         $successTask = $this->deployer->tasks->get('deploy:success');
         $failedTask = $this->deployer->tasks->get('deploy:failed');
 
-        $this->assertContains('key:notify:start', $deployTask->getBefore(), 'deploy task should run key:notify:start before it');
+        $this->assertContains('key:notify:start', $lockTask->getAfter(), 'a deploy refused by the lock must not report that it started');
 
         $failedAfter = $failedTask->getAfter();
         $notifyFailureIdx = array_search('key:notify:failure', $failedAfter, true);

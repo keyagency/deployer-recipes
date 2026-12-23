@@ -61,18 +61,18 @@ final class BedrockTest extends TestCase
     }
 
     /**
-     * Without wordfence_waf_file the task must return before test()/run(),
+     * Without key_wordfence_waf_file the task must return before test()/run(),
      * which need a real connection. No throw means the guard works, so the
      * task is harmless on hosts without Wordfence.
      *
-     * The null check is the precondition, not a formality: once anything sets
-     * a default for wordfence_waf_file, the callback reaches test() and blocks
+     * The empty check is the precondition, not a formality: once anything sets
+     * a default for key_wordfence_waf_file, the callback reaches test() and blocks
      * on an SSH connection for about a minute before failing. Asserting it
      * here turns that CI hang into an immediate, self-explaining failure.
      */
     public function testWordfenceIsNoOpWhenWafFileIsNotConfigured(): void
     {
-        $this->assertNull(\Deployer\get('wordfence_waf_file', null));
+        $this->assertSame('', \Deployer\get('key_wordfence_waf_file'));
 
         $this->taskCallback('key:wordfence:fix-waf')();
     }

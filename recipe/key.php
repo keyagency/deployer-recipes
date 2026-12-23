@@ -4,12 +4,12 @@ namespace Deployer;
 
 use Deployer\Utility\Httpie;
 use RuntimeException;
+use Throwable;
 
 require_once 'recipe/common.php';
 require_once __DIR__ . '/helpers/general.php';
 
 // Deployer defaults for all platforms
-set('git_tty', true);
 set('writable_mode', 'skip');
 set('allow_anonymous_stats', false);
 
@@ -50,13 +50,15 @@ function key_env(string $name): ?string
 
 // Lazy default: resolved on first get(), after deploy.php has fully loaded.
 set('key_slack_webhook', fn () => key_env('KEY_SLACK_WEBHOOK') ?? '');
-set('key_slack_title', '{{application}}');
+set('key_slack_title', fn () => get('application', 'Project'));
 set('key_slack_text', 'Deploy of `{{target}}` to *{{alias}}* on `{{hostname}}`');
 
 set('key_healthcheck_url', '');
 set('key_healthcheck_expected_status', 200);
 set('key_healthcheck_retries', 3);
 set('key_healthcheck_pause', 5);
+set('key_healthcheck_timeout', 30);
+set('key_healthcheck_rollback', true);
 
 function key_slack_notify(string $color, string $status): void
 {
@@ -64,19 +66,24 @@ function key_slack_notify(string $color, string $status): void
     if (empty($webhook)) {
         return;
     }
-    $payload = [
-        'attachments' => [[
-            'color' => $color,
-            'title' => get('key_slack_title'),
-            'text' => get('key_slack_text') . ' — ' . $status,
-            'mrkdwn_in' => ['text'],
-        ]],
-    ];
-    /**
-     * Fire-and-forget: nothrow() prevents transport failures from propagating
-     * and aborting the deploy when Slack is unreachable.
-     */
-    Httpie::post($webhook)->jsonBody($payload)->nothrow()->send();
+    // Reporting is best effort: a Slack problem may never abort the deploy.
+    try {
+        $payload = [
+            'attachments' => [[
+                'color' => $color,
+                'title' => get('key_slack_title'),
+                'text' => get('key_slack_text') . ' — ' . $status,
+                'mrkdwn_in' => ['text'],
+            ]],
+        ];
+        $httpStatus = Httpie::post($webhook)->jsonBody($payload)->nothrow()->send()->status();
+        $problem = $httpStatus === 200 ? null : "HTTP $httpStatus";
+    } catch (Throwable $exception) {
+        $problem = $exception->getMessage();
+    }
+    if ($problem !== null) {
+        warning(key_label("Slack notification not sent: $problem"));
+    }
 }
 
 desc(key_label('Notify Slack that the deploy started'));
@@ -108,6 +115,24 @@ function key_healthcheck_expected_statuses(): array
     return $statuses === [] ? [200] : $statuses;
 }
 
+/**
+ * Restore the previous release after a failed healthcheck and describe the
+ * outcome. Only deploy:release sets previous_release, so running key:healthcheck
+ * by hand never changes what is live.
+ */
+function key_healthcheck_rollback(): string
+{
+    if (!get('key_healthcheck_rollback') || !has('previous_release')) {
+        return 'the checked release is still live';
+    }
+    try {
+        invoke('rollback');
+        return 'rolled back to the previous release (database migrations are not reverted)';
+    } catch (Throwable $exception) {
+        return 'the rollback failed and the checked release is still live: ' . $exception->getMessage();
+    }
+}
+
 desc(key_label('HTTP healthcheck against key_healthcheck_url; fails the deploy on mismatch'));
 task('key:healthcheck', function () {
     $url = get('key_healthcheck_url');
@@ -120,6 +145,7 @@ task('key:healthcheck', function () {
         : 'expected one of ' . implode(', ', $expected);
     $retries = max(1, (int) get('key_healthcheck_retries'));
     $pause = (int) get('key_healthcheck_pause');
+    $timeout = max(1, (int) get('key_healthcheck_timeout'));
 
     /**
      * Retry a few times: right after the release switch php-fpm/opcache can
@@ -127,13 +153,7 @@ task('key:healthcheck', function () {
      */
     $status = 0;
     for ($attempt = 1; $attempt <= $retries; $attempt++) {
-        /**
-         * Pass nothrow=true so a non-2xx response returns a status instead of throwing,
-         * letting our comparison below produce the clear RuntimeException message.
-         */
-        $info = [];
-        fetch($url, 'get', [], null, $info, true);
-        $status = (int) ($info['http_code'] ?? 0);
+        $status = Httpie::get($url)->timeout($timeout)->nothrow()->send()->status();
         if (in_array($status, $expected, true)) {
             info(key_label("Healthcheck OK for $url: got $status"));
             return;
@@ -143,10 +163,11 @@ task('key:healthcheck', function () {
             sleep($pause);
         }
     }
-    throw new RuntimeException("Healthcheck failed for $url after $retries attempt(s): $expectedLabel, got $status");
+    throw new RuntimeException("Healthcheck failed for $url after $retries attempt(s): $expectedLabel, got $status; " . key_healthcheck_rollback());
 });
 
-before('deploy', 'key:notify:start');
+// After the lock: a deploy refused by the lock ends without a failure message.
+after('deploy:lock', 'key:notify:start');
 /**
  * Registration order matters: key:healthcheck runs before key:notify:success,
  * so a failed healthcheck fails the deploy before success reaches Slack.

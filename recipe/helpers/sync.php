@@ -16,8 +16,8 @@ set('key_sync_excludes', []);
 set('key_sync_backup', false);
 
 /**
- * Ask once for the sync direction and, when pushing to remote, the overwrite
- * and delete confirmations. Returns [$toLocal, $delete], or null if cancelled.
+ * Ask once for the sync direction, the overwrite confirmation when pushing to
+ * remote, and whether to mirror deletions. Returns [$toLocal, $delete], or null if cancelled.
  */
 function key_sync_prompt(string $label): ?array
 {
@@ -26,8 +26,8 @@ function key_sync_prompt(string $label): ?array
     $direction = askChoice('🔄️ Which direction do you want to sync?', [$remoteToLocal, $localToRemote], 0);
 
     if ($direction === $remoteToLocal) {
-        // Remote → local always mirrors: delete local files that no longer exist remotely.
-        return [true, true];
+        $delete = askConfirmation('🗑️ Also delete local files that no longer exist on the server? (Default: NO)', false);
+        return [true, $delete];
     }
 
     if (!askConfirmation('⚠️ Sync from LOCAL to REMOTE? This may overwrite remote files! (Default: NO)', false)) {
@@ -97,31 +97,35 @@ function key_sync(string $type, bool $toLocal, bool $delete): void
 }
 
 /**
- * Copy the destination directory to "<dir>-backup" before it gets overwritten,
- * so one sync mistake is always recoverable. Skipped silently when the
- * destination does not exist yet.
+ * Copy the destination directory to a backup before it gets overwritten:
+ * .sync-backup/ in the project locally, {{deploy_path}}/.dep/sync-backup/ on
+ * the server. Skipped when the destination does not exist yet.
  */
 function key_sync_backup_destination(string $path, bool $toLocal): void
 {
     $dir = rtrim($path, '/');
-    $backup = $dir . '-backup';
 
     if ($toLocal) {
         $local = getcwd() . '/' . $dir;
         if (!is_dir($local)) {
             return;
         }
-        info(key_label("🛟 Backing up local $dir to $backup"));
-        runLocally('rsync -a --delete ' . quote($local . '/') . ' ' . quote(getcwd() . '/' . $backup . '/'));
-    } else {
-        $remoteDir = key_remote_path($dir);
-        $remoteBackup = key_remote_path($backup);
-        if (!test("[ -d $remoteDir ]")) {
-            return;
-        }
-        info(key_label("🛟 Backing up remote $dir to $backup"));
-        run("rm -rf $remoteBackup && cp -a $remoteDir $remoteBackup");
+        $backupRoot = getcwd() . '/.sync-backup';
+        $backup = quote("$backupRoot/$dir/");
+        info(key_label("🛟 Backing up local $dir to .sync-backup/$dir"));
+        runLocally("mkdir -p $backup && echo '*' > " . quote("$backupRoot/.gitignore"));
+        runLocally('rsync -a --delete ' . quote("$local/") . " $backup");
+        return;
     }
+
+    $remoteDir = key_remote_path($dir);
+    if (!test("[ -d $remoteDir ]")) {
+        return;
+    }
+    $backup = '{{deploy_path}}/.dep/sync-backup/' . quote($dir);
+    info(key_label("🛟 Backing up remote $dir to {{deploy_path}}/.dep/sync-backup/$dir"));
+    // The trailing /. copies the contents: a shared dir is a symlink, which cp -a would copy as a link.
+    run("rm -rf $backup.tmp && mkdir -p $backup.tmp && cp -a $remoteDir/. $backup.tmp/ && rm -rf $backup && mv $backup.tmp $backup");
 }
 
 /**
@@ -130,15 +134,8 @@ function key_sync_backup_destination(string $path, bool $toLocal): void
  */
 function key_rsync(string $type, string $path, bool $toLocal, bool $delete): void
 {
-    $host = currentHost();
-    // Omit the user when unset so ssh falls back to the user's own ssh config.
-    $user = $host->getRemoteUser();
-    $remote = ($user ? $user . '@' : '') . $host->getHostname() . ':' . get('current_path') . '/' . $path;
+    $remote = "{{current_path}}/$path";
     $local = getcwd() . '/' . $path;
-
-    // Respect a non-default SSH port configured on the host.
-    $port = $host->getPort();
-    $ssh = $port ? "-e 'ssh -p $port'" : '';
 
     $sourceExists = $toLocal ? test('[ -e ' . key_remote_path($path) . ' ]') : file_exists($local);
     if (!$sourceExists) {
@@ -146,13 +143,17 @@ function key_rsync(string $type, string $path, bool $toLocal, bool $delete): voi
         return;
     }
 
-    $excludes = '';
-    foreach ((array) get('key_sync_excludes') as $exclude) {
-        $excludes .= ' --exclude=' . quote($exclude);
+    $options = array_map(fn ($exclude) => "--exclude=$exclude", (array) get('key_sync_excludes'));
+    if ($delete) {
+        $options[] = '--delete';
     }
+    // -L copies what a symlink points at instead of the link itself.
+    $config = ['flags' => '-azPL', 'options' => $options, 'display_stats' => true];
 
-    [$from, $to] = $toLocal ? [$remote, $local] : [$local, $remote];
-    $deleteFlag = $delete ? '--delete' : '';
     info(key_label('⭐️ Syncing [' . strtoupper($type) . ': ' . $path . '] ' . ($toLocal ? 'FROM remote TO local' : 'FROM local TO remote')));
-    info(runLocally("rsync -chavzPL --stats $ssh$excludes $deleteFlag " . quote($from) . ' ' . quote($to)));
+    if ($toLocal) {
+        download($remote, $local, $config);
+    } else {
+        upload($local, $remote, $config);
+    }
 }

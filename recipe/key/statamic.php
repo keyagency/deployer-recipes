@@ -31,5 +31,7 @@ task('deploy', [
     'artisan:cache:clear',
     'artisan:migrate',
     'deploy:publish',
-    'statamic:stache:clear',
 ]);
+
+// Hooked here instead of after deploy:publish, which already runs the healthcheck.
+after('deploy:symlink', 'statamic:stache:clear');

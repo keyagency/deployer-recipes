@@ -47,7 +47,7 @@ task('october:mirror', function () {
  */
 desc(key_label('Write the deployed commit as ASSET_VERSION to the shared .env'));
 task('key:asset:version', function () {
-    $revision = trim(run('cat ' . quote('{{release_or_current_path}}/REVISION') . ' 2>/dev/null || true'));
+    $revision = trim(run('cat {{release_or_current_path}}/REVISION 2>/dev/null || true'));
     if ($revision === '') {
         warning(key_label('Skipping ASSET_VERSION: no REVISION file in the release'));
         return;
@@ -55,10 +55,22 @@ task('key:asset:version', function () {
 
     $version = substr($revision, 0, 8);
     info(key_label("Writing ASSET_VERSION=$version to the shared .env"));
-    $env = quote('{{deploy_path}}/shared/.env');
-    run("touch $env");
-    run("sed -i '/^ASSET_VERSION=/d' $env");
-    run('printf ' . quote('ASSET_VERSION=%s\n') . ' ' . quote($version) . " >> $env");
+    /**
+     * The live release reads this file too, so build the new version next to it
+     * and swap it in with mv. grep also restores a missing final newline, which
+     * would otherwise glue ASSET_VERSION to the last variable.
+     */
+    run(implode("\n", [
+        'set -e',
+        'env={{deploy_path}}/shared/.env',
+        'touch "$env"',
+        'tmp=$(mktemp "$env.XXXXXX")',
+        'trap \'rm -f "$tmp"\' EXIT',
+        'cp -p "$env" "$tmp"',
+        'grep -v "^ASSET_VERSION=" "$env" > "$tmp" || [ $? -eq 1 ]',
+        'echo "ASSET_VERSION=' . $version . '" >> "$tmp"',
+        'mv "$tmp" "$env"',
+    ]));
 });
 
 desc('Deploys your project');

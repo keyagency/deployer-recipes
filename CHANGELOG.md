@@ -3,6 +3,60 @@
 All notable changes to this package are documented here. This project follows
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- `key_healthcheck_rollback` (default `true`): a failed `key:healthcheck` during
+  a deploy runs `rollback`. Database migrations are not reverted.
+- `key_healthcheck_timeout` (default `30` seconds per attempt, was fixed at 5).
+- `key_build_env`: the variables from the remote `.env` that
+  `key:build:resources` can read.
+- `key_wp_cli_version`, `key_wp_cli_sha512` and `key_wp_cli_url`.
+- CI runs PHP 8.5, PHPStan and `composer audit`; the release workflow runs all
+  checks before it publishes.
+
+### Changed
+
+- **Breaking:** the build `.env` holds only the `key_build_env` variables and the
+  variables they refer to, instead of the full remote `.env`.
+- **Breaking:** the default `key_build_command` is
+  `yarn install --frozen-lockfile && yarn build`.
+- The Bedrock `key:build:resources` task builds the deployed commit in a
+  temporary worktree instead of the local working directory.
+- Every build uses its own temporary directory; `key_build_tmp_path` defaults to
+  the system temp dir.
+- Syncing remote to local asks before deleting local files (default: no).
+- Sync backups are written to `.sync-backup/` locally and to
+  `{{deploy_path}}/.dep/sync-backup/` on the server.
+- Sync uses Deployer's `upload()` and `download()`, and compares files by size
+  and modification time instead of by checksum.
+- `key:notify:start` runs after `deploy:lock` instead of before `deploy`.
+- Statamic runs `statamic:stache:clear` after `deploy:symlink`, before the
+  healthcheck and the success notification.
+- `wordfence_waf_file` is renamed to `key_wordfence_waf_file`; the former name
+  still works.
+- wp-cli is stored in `{{deploy_path}}/.dep/` instead of in the release.
+
+### Removed
+
+- The `git_tty` default; Deployer 8 has no such option.
+
+### Fixed
+
+- `key:build:resources` builds the commit in the server's `REVISION` file.
+  With `--branch`, `--tag` or `--revision` it built the local `HEAD`.
+- `key:asset:version` appended to the last line of a `.env` without a final
+  newline. The file is now replaced in one step.
+- `key_sync_backup` copied only the symlink of a shared directory on the server.
+- `key:asset:version` and the Bedrock build work with a `deploy_path` that starts
+  with `~`.
+- Sync uses `identity_file`, `config_file` and `ssh_arguments` of the host.
+- A deploy with a Slack webhook but without `application` no longer fails.
+- Failed Slack notifications show a warning.
+- `key:wordfence:fix-waf` validates the new file before it replaces the old one
+  and uses `{{bin/php}}`.
+
 ## [1.2.1] - 2026-11-03
 
 ### Fixed

@@ -2,17 +2,22 @@
 
 namespace Deployer;
 
-require_once __DIR__ . '/../../helpers/general.php';
+require_once __DIR__ . '/../../helpers/worktree.php';
 
 set('key_bedrock_theme', '');
 // Lazy: derived from key_bedrock_theme; override for a non-standard layout.
 set('key_bedrock_theme_path', fn () => 'web/app/themes/' . get('key_bedrock_theme'));
-set('key_build_command', 'yarn && yarn build');
 /**
  * Build artifacts to upload, relative to the theme path.
  * Trailing slash = directory, no slash = single file (same convention as the sync tasks).
  */
 set('key_build_uploads', ['assets/js/', 'style.css']);
+
+function key_bedrock_upload_directory(string $theme, string $path): void
+{
+    // Only the sub-path is quoted, so the shell still expands a leading ~ in the deploy path.
+    run('mkdir -p {{release_or_current_path}}/' . quote("$theme/$path"));
+}
 
 desc(key_label('Build theme resources locally and upload them to the server'));
 task('key:build:resources', function () {
@@ -21,17 +26,18 @@ task('key:build:resources', function () {
         return;
     }
 
-    $local = get('key_bedrock_theme_path');
-    $remote = '{{release_or_current_path}}/' . $local;
+    key_build_in_worktree(function (string $dir) {
+        $theme = get('key_bedrock_theme_path');
 
-    info(key_label('Building resources'));
-    runLocally('cd ' . quote($local) . ' && {{key_build_command}}');
+        info(key_label('Building resources'));
+        runLocally('cd ' . quote("$dir/$theme") . ' && {{key_build_command}}');
 
-    foreach (get('key_build_uploads') as $path) {
-        info(key_label("Uploading $path"));
-        if (str_ends_with($path, '/')) {
-            run('mkdir -p ' . quote("$remote/$path"));
+        foreach (get('key_build_uploads') as $path) {
+            info(key_label("Uploading $path"));
+            if (str_ends_with($path, '/')) {
+                key_bedrock_upload_directory($theme, $path);
+            }
+            upload("$dir/$theme/$path", "{{release_or_current_path}}/$theme/$path");
         }
-        upload("$local/$path", "$remote/$path");
-    }
+    });
 });

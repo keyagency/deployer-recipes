@@ -28,25 +28,46 @@ Is your platform not listed? See [Adding a platform](#adding-a-platform).
 
 Every wrapper loads Deployer's base recipe for that platform plus the shared
 `key` recipe. In your project's `deploy.php`, require the wrapper for your
-platform and define your host:
+platform and define your project and host:
 
 ```php
+<?php
+
 namespace Deployer;
 
 require 'vendor/keyagency/deployer-recipes/recipe/key/<platform>.php';
 
-host('production')->set('deploy_path', '/var/www/example');
+set('application', 'Example');
+set('repository', 'git@github.com:example/example.git');
+
+host('production')
+    ->set('hostname', 'example.com')
+    ->set('remote_user', 'deploy')
+    ->set('deploy_path', '/var/www/example')
+    ->set('branch', 'main');
 ```
+
+Deploy with the Deployer version that this package installs:
+
+```bash
+vendor/bin/dep deploy production
+```
+
+> Do not use a globally installed `dep`: Deployer 7 cannot load these recipes.
 
 The shared `key` recipe registers on every platform:
 
 - `key:notify:start` / `key:notify:success` / `key:notify:failure` — Slack
-  messages, wired into the deploy flow (`before deploy`, `after deploy:success`,
-  `after deploy:failed`).
+  messages, wired into the deploy flow (`after deploy:lock`, `after deploy:success`,
+  `after deploy:failed`). A Slack problem shows a warning and never stops the
+  deploy.
 - `key:healthcheck` — runs after `deploy:success` and fails the deploy if the
   HTTP status of `key_healthcheck_url` does not match
   `key_healthcheck_expected_status`, which holds a single status or an array
-  of accepted statuses.
+  of accepted statuses. A failed check during a deploy also puts the previous
+  release back live. Database migrations are not reverted, so keep them
+  compatible with the previous release or set `key_healthcheck_rollback` to
+  `false`. Running the task by hand never rolls back.
 
 It also runs `deploy:unlock` after `deploy:failed`, so a failed deploy never
 leaves the release locked. `key:notify:failure` is registered before
@@ -69,8 +90,7 @@ over the `.env` file, and an explicit `set('key_slack_webhook', ...)` in
 
 All custom config keys are prefixed with `key_` to avoid collisions with
 Deployer's own options. The shared recipe also sets a few Deployer defaults:
-`git_tty` (`true`), `writable_mode` (`'skip'`) and `allow_anonymous_stats`
-(`false`). Override them in your project's `deploy.php` when needed.
+`writable_mode` (`'skip'`) and `allow_anonymous_stats` (`false`). Override them in your project's `deploy.php` when needed.
 
 ### Shared configuration
 
@@ -78,21 +98,24 @@ Deployer's own options. The shared recipe also sets a few Deployer defaults:
 | --- | --- | --- |
 | `key_platform` | per wrapper (`LARAVEL`, `STATAMIC`, `OCTOBER CMS`, `BEDROCK`) | Label that prefixes task descriptions and log output, e.g. `[STATAMIC] Syncing ...`. |
 | `key_slack_webhook` | `KEY_SLACK_WEBHOOK` from env/`.env`, else `''` | Slack incoming-webhook URL. Empty = notifications disabled. |
-| `key_slack_title` | `{{application}}` | Slack message title. |
+| `key_slack_title` | `application`, else `Project` | Slack message title. |
 | `key_slack_text` | `Deploy of \`{{target}}\` to *{{alias}}* on \`{{hostname}}\`` | Slack message body. |
 | `key_healthcheck_url` | `''` | URL to check after a successful deploy. Empty = disabled. |
 | `key_healthcheck_expected_status` | `200` | Expected HTTP status: a single status (`200`) or an array of accepted statuses (`[200, 503]`, e.g. staging in maintenance mode). |
 | `key_healthcheck_retries` | `3` | Attempts before the healthcheck fails the deploy. |
 | `key_healthcheck_pause` | `5` | Seconds to wait between healthcheck attempts. |
+| `key_healthcheck_timeout` | `30` | Seconds before a single attempt times out. |
+| `key_healthcheck_rollback` | `true` | Put the previous release back live when the healthcheck fails during a deploy. |
 
 ## How syncing works
 
 Statamic and October CMS ship `key:sync:*` tasks that rsync content between
 the server and your machine. They are not wired into the deploy flow; call
-them directly, e.g. `dep key:sync:content production`.
+them directly, e.g. `vendor/bin/dep key:sync:content production`.
 
-- You are asked once for the direction (remote → local by default) and, when
-  pushing to remote, for overwrite/delete confirmation.
+- You are asked once for the direction (remote → local by default), for
+  confirmation when pushing to remote, and whether to delete files that no
+  longer exist on the source side (default: no).
 - Every sync type has its own `key_sync_<type>` option holding a flat list of
   paths: a trailing slash marks a directory (which may mirror deletions and
   gets the optional backup), no trailing slash marks a single file (never
@@ -104,9 +127,12 @@ them directly, e.g. `dep key:sync:content production`.
   ```
 
 - Sources that do not exist are skipped, types without configured paths are
-  skipped entirely, and a non-default SSH port on the host is respected.
-- With `key_sync_backup` enabled, the destination directory is copied to
-  `<dir>-backup` before each sync.
+  skipped entirely, and the SSH options of the host (port, identity file,
+  config file, arguments) are used.
+- With `key_sync_backup` enabled, the destination directory is copied
+  before each sync: to `.sync-backup/<dir>` locally and to
+  `<deploy_path>/.dep/sync-backup/<dir>` on the server. Only the latest backup
+  is kept.
 
 ### Sync configuration
 
@@ -114,7 +140,24 @@ them directly, e.g. `dep key:sync:content production`.
 | --- | --- | --- |
 | `key_sync_<type>` | per platform | Paths to sync per type; see the platform sections for the available types and defaults. Extend with `add()` or override with `set()`. |
 | `key_sync_excludes` | `[]` (October CMS: `['blocks.yaml']`) | Rsync exclude patterns applied to every sync. |
-| `key_sync_backup` | `false` | Copy the destination dir to `<dir>-backup` before each sync. |
+| `key_sync_backup` | `false` | Back up the destination dir before each sync. |
+
+## Building the frontend
+
+`key:build:resources` builds locally in a temporary git worktree of the deployed
+commit (the `REVISION` file on the server), so local changes and the branch you
+have checked out do not matter.
+
+For Laravel and Statamic, the build gets a `.env` with only the variables in
+`key_build_env`, plus the variables they refer to (`VITE_X="${X}"`). Other
+production values stay on the server. Add what your project needs:
+
+```php
+add('key_build_env', ['MAPS_PUBLIC_KEY', 'SENTRY_*']);
+```
+
+The default build command needs an up-to-date `yarn.lock`. Override
+`key_build_command` for npm, pnpm or a newer Yarn version.
 
 ## Laravel
 
@@ -127,7 +170,7 @@ Loads Deployer's `laravel` recipe plus the shared `key` recipe.
 ### Tasks
 
 - `key:build:resources` — builds the frontend locally (in a temporary git
-  worktree, using the remote `.env`) and uploads `public/build/` to the server.
+  worktree, see [Building the frontend](#building-the-frontend)) and uploads `public/build/` to the server.
   Wired into the deploy flow via `after('deploy:vendors', 'key:build:resources')`;
   override the `deploy` task to change or remove it.
 
@@ -135,8 +178,9 @@ Loads Deployer's `laravel` recipe plus the shared `key` recipe.
 
 | Key | Default | Description |
 | --- | --- | --- |
-| `key_build_tmp_path` | `<system temp>/deployer-build` | Base dir for the temporary build worktree. |
-| `key_build_command` | `yarn && yarn build` | Local build command. |
+| `key_build_tmp_path` | system temp dir | Dir in which each build gets its own temporary worktree. |
+| `key_build_env` | `['VITE_*', 'APP_NAME', 'APP_ENV', 'APP_URL', 'ASSET_URL']` | Variables from the remote `.env` that the build can read; `*` is a wildcard. |
+| `key_build_command` | `yarn install --frozen-lockfile && yarn build` | Local build command. |
 
 ## Statamic
 
@@ -155,7 +199,7 @@ watcher is disabled in production (`STATAMIC_STACHE_WATCHER=auto`).
 ### Tasks
 
 - `key:build:resources` — builds the frontend locally (in a temporary git
-  worktree, using the remote `.env`) and uploads `public/build/` to the server.
+  worktree, see [Building the frontend](#building-the-frontend)) and uploads `public/build/` to the server.
   Wired into the deploy flow via `after('deploy:vendors', 'key:build:resources')`;
   override the `deploy` task to change or remove it.
 - `key:sync:content` / `key:sync:assets` / `key:sync:forms` / `key:sync:addons`
@@ -167,8 +211,9 @@ watcher is disabled in production (`STATAMIC_STACHE_WATCHER=auto`).
 
 | Key | Default | Description |
 | --- | --- | --- |
-| `key_build_tmp_path` | `<system temp>/deployer-build` | Base dir for the temporary build worktree. |
-| `key_build_command` | `yarn && yarn build` | Local build command. |
+| `key_build_tmp_path` | system temp dir | Dir in which each build gets its own temporary worktree. |
+| `key_build_env` | `['VITE_*', 'APP_NAME', 'APP_ENV', 'APP_URL', 'ASSET_URL']` | Variables from the remote `.env` that the build can read; `*` is a wildcard. |
+| `key_build_command` | `yarn install --frozen-lockfile && yarn build` | Local build command. |
 | `key_sync_content` | `['content/', 'resources/users/', 'resources/sites.yaml', 'resources/preferences.yaml']` | Paths synced by `key:sync:content`. |
 | `key_sync_assets` | `['public/assets/']` | Paths synced by `key:sync:assets`. |
 | `key_sync_forms` | `['resources/forms/', 'resources/blueprints/forms/']` | Paths synced by `key:sync:forms`. |
@@ -236,17 +281,18 @@ since Bedrock is composer-based) plus the shared `key` recipe, and shares
 
 ### Tasks
 
-- `key:build:resources` — runs `key_build_command` locally in
+- `key:build:resources` — runs `key_build_command` in a temporary worktree (see
+  [Building the frontend](#building-the-frontend)), in
   `web/app/themes/<key_bedrock_theme>` and uploads the build artifacts from
   `key_build_uploads` (default `assets/js/` and `style.css`) to the same theme
   path on the server. Skips with a warning when `key_bedrock_theme` is not set.
-- `key:install:languages` — downloads `wp-cli.phar` into the release and
-  installs the core, plugin and theme languages for every language in
-  `key_languages`.
+- `key:install:languages` — installs the core, plugin and theme languages for
+  every language in `key_languages`. Downloads wp-cli once per version to
+  `<deploy_path>/.dep/` and verifies its checksum.
 - `key:wordfence:fix-waf` — rewrites the hardcoded `/releases/<n>` path in
   Wordfence's WAF bootstrap file to `/current`, so the firewall keeps working
-  after the next deploy, and runs `php -l` on the result. Skips when
-  `wordfence_waf_file` is not set and warns when the file does not exist.
+  after the next deploy. The result is checked with `php -l` before it replaces
+  the file. Skips when `key_wordfence_waf_file` is not set and warns when the file does not exist.
 
 None of these tasks is wired into the deploy flow; call them directly or wire
 them in your project's `deploy.php`:
@@ -254,7 +300,7 @@ them in your project's `deploy.php`:
 ```php
 after('deploy:vendors', 'key:build:resources');
 before('deploy:publish', 'key:install:languages');
-after('deploy:publish', 'key:wordfence:fix-waf');
+after('deploy:symlink', 'key:wordfence:fix-waf');
 ```
 
 `key:wordfence:fix-waf` must run after the `current` symlink points at the new
@@ -266,10 +312,11 @@ release, otherwise it rewrites a path that is about to change again.
 | --- | --- | --- |
 | `key_bedrock_theme` | `''` | Theme folder name; required for `key:build:resources`. |
 | `key_bedrock_theme_path` | `web/app/themes/<key_bedrock_theme>` | Theme path; override for a non-standard layout. |
-| `key_build_command` | `yarn && yarn build` | Local build command. |
+| `key_build_command` | `yarn install --frozen-lockfile && yarn build` | Local build command. |
 | `key_build_uploads` | `['assets/js/', 'style.css']` | Build artifacts to upload, relative to the theme path. Trailing slash = directory, no slash = single file. |
 | `key_languages` | `['nl_NL']` | Languages installed by `key:install:languages`. |
-| `wordfence_waf_file` | unset | Absolute path to Wordfence's WAF bootstrap file (e.g. `~/sites/example/shared/wordfence-waf.php`); required for `key:wordfence:fix-waf`. |
+| `key_wp_cli_version` / `key_wp_cli_sha512` | `3.0.1` and its checksum | wp-cli release to use. Change both together. |
+| `key_wordfence_waf_file` | `wordfence_waf_file`, else `''` | Absolute path to Wordfence's WAF bootstrap file (e.g. `~/sites/example/shared/wordfence-waf.php`); required for `key:wordfence:fix-waf`. |
 
 ## Adding a platform
 

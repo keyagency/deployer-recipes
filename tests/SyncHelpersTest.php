@@ -50,8 +50,9 @@ final class SyncHelpersTest extends TestCase
 
         \Deployer\key_sync_backup_destination('content/', true);
 
-        $this->assertFileExists($this->workDir . '/content-backup/page.md');
-        $this->assertSame('original', file_get_contents($this->workDir . '/content-backup/page.md'));
+        $this->assertFileExists($this->workDir . '/.sync-backup/content/page.md');
+        $this->assertSame('original', file_get_contents($this->workDir . '/.sync-backup/content/page.md'));
+        $this->assertSame("*\n", file_get_contents($this->workDir . '/.sync-backup/.gitignore'));
     }
 
     /**
@@ -63,20 +64,20 @@ final class SyncHelpersTest extends TestCase
     {
         mkdir($this->workDir . '/content');
         file_put_contents($this->workDir . '/content/page.md', 'v2');
-        mkdir($this->workDir . '/content-backup');
-        file_put_contents($this->workDir . '/content-backup/stale.md', 'old');
+        mkdir($this->workDir . '/.sync-backup/content', 0777, true);
+        file_put_contents($this->workDir . '/.sync-backup/content/stale.md', 'old');
 
         \Deployer\key_sync_backup_destination('content/', true);
 
-        $this->assertFileDoesNotExist($this->workDir . '/content-backup/stale.md');
-        $this->assertSame('v2', file_get_contents($this->workDir . '/content-backup/page.md'));
+        $this->assertFileDoesNotExist($this->workDir . '/.sync-backup/content/stale.md');
+        $this->assertSame('v2', file_get_contents($this->workDir . '/.sync-backup/content/page.md'));
     }
 
     public function testBackupIsNoOpWhenLocalDestinationMissing(): void
     {
         \Deployer\key_sync_backup_destination('content/', true);
 
-        $this->assertDirectoryDoesNotExist($this->workDir . '/content-backup');
+        $this->assertDirectoryDoesNotExist($this->workDir . '/.sync-backup/content');
     }
 
     /**

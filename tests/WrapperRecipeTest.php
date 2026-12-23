@@ -25,11 +25,7 @@ final class WrapperRecipeTest extends TestCase
             $this->assertTrue($deployer->tasks->has($task), "task '$task' missing in $file");
         }
 
-        /**
-         * Wrappers redefine the deploy task after key.php wires its hooks;
-         * Deployer must keep the hooks on the redefined task.
-         */
-        $this->assertContains('key:notify:start', $deployer->tasks->get('deploy')->getBefore(), "deploy hook lost after redefinition in $file");
+        $this->assertContains('key:notify:start', $deployer->tasks->get('deploy:lock')->getAfter(), "start hook missing in $file");
         $this->assertContains('key:healthcheck', $deployer->tasks->get('deploy:success')->getAfter(), "healthcheck hook missing in $file");
     }
 
@@ -38,10 +34,24 @@ final class WrapperRecipeTest extends TestCase
         $deployer = new Deployer(new Application());
         require __DIR__ . '/../recipe/key/october.php';
 
-        $group = $deployer->tasks->get('deploy')->getGroup();
+        $deploy = $deployer->tasks->get('deploy');
+        $this->assertInstanceOf(\Deployer\Task\GroupTask::class, $deploy);
+        $group = $deploy->getGroup();
         $index = array_search('october:migrate', $group, true);
         $this->assertNotFalse($index, 'october:migrate missing from deploy');
         $this->assertSame('tailor:migrate', $group[$index + 1] ?? null, 'tailor:migrate must follow october:migrate');
+    }
+
+    // Checking or reporting success before the Stache is cleared would test stale content.
+    public function testStatamicClearsTheStacheBeforeTheHealthcheck(): void
+    {
+        $deployer = new Deployer(new Application());
+        require __DIR__ . '/../recipe/key/statamic.php';
+
+        $names = array_map(fn ($task) => $task->getName(), $deployer->scriptManager->getTasks('deploy'));
+        $order = array_values(array_intersect($names, ['deploy:symlink', 'statamic:stache:clear', 'key:healthcheck', 'key:notify:success']));
+
+        $this->assertSame(['deploy:symlink', 'statamic:stache:clear', 'key:healthcheck', 'key:notify:success'], $order);
     }
 
     public static function wrappers(): array
